@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.cache/
+results/
+out_*.json
+*.tmp
+*.tmp.*
+.DS_Store
+.env
