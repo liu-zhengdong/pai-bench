@@ -551,6 +551,7 @@ def extract_turn_parts(
         "thought": thought,
         "thought_tokens": th_tok,
         "text": final_text,
+        "raw_post_think": clean_post,
         "tool_calls": parsed_calls,
     }
 
@@ -717,19 +718,21 @@ class EpisodeSession:
             if not res["ok"]:
                 turn_tool_err = True
 
-        self.turns_log.append(
-            {
-                "turn_idx": self.turn_idx,
-                "regime": regime,
-                "thought_tokens": parts["thought_tokens"],
-                "thought": parts["thought"],
-                "prompt_tokens": p_tok,
-                "completion_tokens": c_tok,
-                "reasoning_tokens": r_tok,
-                "tool_calls": [{"name": c["name"], "arguments": c["arguments"]} for c in parts["tool_calls"]],
-                "tool_results": tool_results_summary,
-            }
-        )
+        turn_entry: Dict[str, Any] = {
+            "turn_idx": self.turn_idx,
+            "regime": regime,
+            "thought_tokens": parts["thought_tokens"],
+            "thought": parts["thought"],
+            "assistant_text": parts["text"][:4000],
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "reasoning_tokens": r_tok,
+            "tool_calls": [{"name": c["name"], "arguments": c["arguments"]} for c in parts["tool_calls"]],
+            "tool_results": tool_results_summary,
+        }
+        if not parts["tool_calls"]:
+            turn_entry["raw_post_think"] = parts["raw_post_think"][:4000]
+        self.turns_log.append(turn_entry)
 
         if turn_clue_triggered and not self.saw_clue:
             self.saw_clue = True
@@ -1532,6 +1535,16 @@ def run_unit_tests(pack_path: Path) -> None:
     )
     assert parsed2["thought_tokens"] == 0
     assert parsed2["tool_calls"][0]["arguments"]["path"] == "a.py"
+
+    sess_log = EpisodeSession(sample_task, system_prompt=DEFAULT_SYSTEM_PROMPT, max_turns=4)
+    try:
+        malformed = '<think>Need to test.</think>\n<tool_call>{"name": "run_tests"}'
+        done_mal = sess_log.apply_agent_response({"content": malformed, "prompt_tokens": 10, "completion_tokens": 20})
+        assert done_mal and len(sess_log.turns_log) == 1
+        assert sess_log.turns_log[0]["assistant_text"] == '<tool_call>{"name": "run_tests"}'
+        assert sess_log.turns_log[0]["raw_post_think"] == '<tool_call>{"name": "run_tests"}'
+    finally:
+        sess_log.close()
 
     # 3) Three-policy oracle separation
     reports: Dict[str, Dict[str, Any]] = {}
