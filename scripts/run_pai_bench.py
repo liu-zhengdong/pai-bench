@@ -464,17 +464,52 @@ def parse_tool_calls_from_text(text: str) -> Tuple[str, List[Dict[str, Any]]]:
                 }
             )
 
-    xml_pat = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", flags=re.DOTALL)
+    xml_pat = re.compile(r"<tool_call>\s*<function=([^>\r\n]+)>(.*?)</function>\s*</tool_call>", flags=re.DOTALL)
+    num_re = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+
+    def _strip_single_wrapper_newlines(raw: str) -> str:
+        if raw.startswith("\r\n"):
+            raw = raw[2:]
+        elif raw.startswith("\n"):
+            raw = raw[1:]
+        if raw.endswith("\r\n"):
+            raw = raw[:-2]
+        elif raw.endswith("\n"):
+            raw = raw[:-1]
+        return raw
+
+    def _decode_xml_param(raw: str) -> Any:
+        val = _strip_single_wrapper_newlines(raw)
+        if not val or val != val.strip():
+            return val
+        if val.startswith('"'):
+            return val
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+        if val == "null":
+            return None
+        if val.startswith("{") or val.startswith("["):
+            try:
+                decoded = json.loads(val)
+                if isinstance(decoded, (dict, list)):
+                    return decoded
+            except Exception:
+                return val
+        if num_re.fullmatch(val):
+            try:
+                return float(val) if ("." in val or "e" in val or "E" in val) else int(val)
+            except Exception:
+                return val
+        return val
+
     if not calls:
-        param_pat = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", flags=re.DOTALL)
+        param_pat = re.compile(r"<parameter=([^>\r\n]+)>(.*?)</parameter>", flags=re.DOTALL)
         for fn_name, body in xml_pat.findall(text):
             parsed_args: Dict[str, Any] = {}
             for p_name, p_val in param_pat.findall(body):
-                v_clean = p_val.strip()
-                try:
-                    parsed_args[p_name.strip()] = json.loads(v_clean)
-                except Exception:
-                    parsed_args[p_name.strip()] = v_clean
+                parsed_args[p_name.strip()] = _decode_xml_param(p_val)
             calls.append(
                 {
                     "id": f"call_{uuid.uuid4().hex[:12]}",
@@ -1535,6 +1570,35 @@ def run_unit_tests(pack_path: Path) -> None:
     )
     assert parsed2["thought_tokens"] == 0
     assert parsed2["tool_calls"][0]["arguments"]["path"] == "a.py"
+
+    parsed_xml_indent = extract_turn_parts(
+        content=(
+            '<think></think>\n'
+            '<tool_call>\n'
+            '<function=edit_file>\n'
+            '<parameter=path>\na.py\n</parameter>\n'
+            '<parameter=old_text>\n    return "hi"\n</parameter>\n'
+            '<parameter=new_text>\n"hello"\n</parameter>\n'
+            '</function>\n'
+            '</tool_call>\n'
+            '<tool_call>\n'
+            '<function=run_tests>\n'
+            '</function>\n'
+            '</tool_call>'
+        )
+    )
+    assert parsed_xml_indent["thought_tokens"] == 0
+    assert len(parsed_xml_indent["tool_calls"]) == 2
+    assert parsed_xml_indent["tool_calls"][0]["arguments"]["old_text"] == '    return "hi"'
+    assert parsed_xml_indent["tool_calls"][0]["arguments"]["new_text"] == '"hello"'
+    assert parsed_xml_indent["tool_calls"][1]["name"] == "run_tests"
+    assert parsed_xml_indent["tool_calls"][1]["arguments"] == {}
+
+    parsed_xml_spaced = extract_turn_parts(
+        content='<think></think>\n<tool_call>\n<function=Get Rugby Player Image>\n<parameter=playerId>\n1523\n</parameter>\n</function>\n</tool_call>'
+    )
+    assert parsed_xml_spaced["tool_calls"][0]["name"] == "Get Rugby Player Image"
+    assert parsed_xml_spaced["tool_calls"][0]["arguments"] == {"playerId": 1523}
 
     sess_log = EpisodeSession(sample_task, system_prompt=DEFAULT_SYSTEM_PROMPT, max_turns=4)
     try:
